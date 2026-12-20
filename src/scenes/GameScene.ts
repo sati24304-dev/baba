@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { AcornSpinner } from '../acornSpinner';
 import { gameAudio } from '../audio';
 import {
   CARD_FRAME_BACK,
@@ -23,6 +24,7 @@ import type { AnimalId, CardData, ExpressionIndex, PlayerState, SeatIndex } from
 type TurnPhase =
   | 'dealing'
   | 'initial_pairs'
+  | 'acorn_spin'
   | 'waiting_human_draw'
   | 'cpu_thinking'
   | 'animating'
@@ -112,6 +114,10 @@ export class GameScene extends Phaser.Scene {
   // Result overlay
   private resultContainer: Phaser.GameObjects.Container | null = null;
 
+  // 3D Acorn first-turn spinner
+  private acornSpinner: AcornSpinner | null = null;
+  private acornWinnerSeat: SeatIndex | null = null;
+
   // Sweat animation timer
   private sweatTimer = 0;
   private isShuttingDown = false;
@@ -136,6 +142,8 @@ export class GameScene extends Phaser.Scene {
     this.handSprites = [[], [], [], []];
     this.discardSprites = [];
     this.resultContainer = null;
+    this.acornSpinner = null;
+    this.acornWinnerSeat = null;
     this.sweatTimer = 0;
     this.isShuttingDown = false;
   }
@@ -348,6 +356,9 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown-SPACE', () => this.confirmKeyboardDraw());
     this.input.keyboard?.on('keydown-S', () => this.shuffleHumanHand());
 
+    // 11. 3D Acorn first-turn spinner
+    this.acornSpinner = new AcornSpinner(this);
+
     // Initial layout & resize listener
     this.layoutScene(this.scale.width, this.scale.height);
     const onResize = (gameSize: Phaser.Structs.Size) => {
@@ -362,6 +373,8 @@ export class GameScene extends Phaser.Scene {
     this.events.once('shutdown', () => {
       this.isShuttingDown = true;
       this.scale.off('resize', onResize);
+      this.acornSpinner?.destroy();
+      this.acornSpinner = null;
     });
 
     this.syncWindowGame();
@@ -370,6 +383,10 @@ export class GameScene extends Phaser.Scene {
 
   update(_time: number, delta: number): void {
     if (this.isShuttingDown) return;
+
+    if (this.acornSpinner?.isActive()) {
+      this.acornSpinner.update(delta);
+    }
 
     // Micro-expressions & periodic nervous sweat drop animation
     this.sweatTimer += delta;
@@ -587,6 +604,9 @@ export class GameScene extends Phaser.Scene {
         this.layout.cardScaleCpu,
       );
     });
+
+    // Position 3D acorn spinner at table center
+    this.acornSpinner?.setLayout(this.layout.centerX, this.layout.centerY, Math.min(w, h));
   }
 
   private redrawSeatBadge(seat: SeatIndex): void {
@@ -594,12 +614,22 @@ export class GameScene extends Phaser.Scene {
     const vis = this.seatVisuals[seat];
     const p = this.players[seat];
     const meta = ANIMALS[p.animalId];
-    const isTurn = this.currentTurn === seat && this.phase !== 'gameover';
+    const isAcornWinner = this.phase === 'acorn_spin' && this.acornWinnerSeat === seat;
+    const isTurn =
+      (this.currentTurn === seat &&
+        this.phase !== 'gameover' &&
+        this.phase !== 'dealing' &&
+        this.phase !== 'initial_pairs' &&
+        this.phase !== 'acorn_spin') ||
+      isAcornWinner;
     const isTarget = this.phase === 'waiting_human_draw' && this.drawTargetSeat === seat;
 
     vis.turnGlow.clear();
     if (isTurn || isTarget) {
-      vis.turnGlow.fillStyle(isTarget ? PALETTE.coral : PALETTE.honey, 0.38);
+      vis.turnGlow.fillStyle(
+        isAcornWinner ? PALETTE.coral : isTarget ? PALETTE.coral : PALETTE.honey,
+        isAcornWinner ? 0.52 : 0.38,
+      );
       vis.turnGlow.fillRoundedRect(
         -cfg.badgeW / 2 - 6,
         -cfg.badgeH / 2 - 6,
@@ -773,9 +803,71 @@ export class GameScene extends Phaser.Scene {
     this.time.delayedCall(900, () => {
       if (this.isShuttingDown) return;
       if (this.checkGameOver()) return;
-      // Start with human (or next active if human already finished)
-      this.currentTurn = this.players[0].finishedRank === null ? 0 : (getNextActiveSeat(this.players, 0) ?? 0);
-      this.beginTurn(this.currentTurn);
+      this.startAcornFirstTurnDecider();
+    });
+  }
+
+  private startAcornFirstTurnDecider(): void {
+    if (this.isShuttingDown) return;
+
+    const activeSeats = this.players
+      .filter((p) => p.finishedRank === null && p.hand.length > 0)
+      .map((p) => p.seat);
+    if (activeSeats.length === 0) {
+      this.checkGameOver();
+      return;
+    }
+
+    const winnerSeat = activeSeats[Math.floor(Math.random() * activeSeats.length)];
+    this.phase = 'acorn_spin';
+    this.acornWinnerSeat = null;
+    this.setBanner('ドングリで さいしょの番をきめるよ！');
+    this.refreshAllBadges();
+    this.syncWindowGame();
+
+    this.acornSpinner?.setLayout(
+      this.layout.centerX,
+      this.layout.centerY,
+      Math.min(this.layout.w, this.layout.h),
+    );
+    this.acornSpinner?.start(winnerSeat, {
+      onLanded: (seat) => {
+        if (this.isShuttingDown) return;
+        this.acornWinnerSeat = seat;
+        this.currentTurn = seat;
+
+        const winner = this.players[seat];
+        const startMsg = winner.isHuman ? 'あなたからスタート！' : `${winner.name}からスタート！`;
+        this.setBanner(`★ ${startMsg}`);
+        this.toastText.setY(Math.max(this.layout.compact ? 82 : 112, this.layout.centerY - (this.layout.compact ? 88 : 122)));
+        this.showToast(startMsg, '#ffe88a');
+
+        this.updateSeatExpression(seat, 3);
+        this.redrawSeatBadge(seat);
+
+        const seatCfg = this.layout.seats[seat];
+        this.spawnSparkles(seatCfg.badgeX, seatCfg.badgeY, 14);
+
+        const vis = this.seatVisuals[seat];
+        if (vis) {
+          this.tweens.killTweensOf(vis.badgeContainer);
+          this.tweens.add({
+            targets: vis.badgeContainer,
+            scale: 1.12,
+            duration: 180,
+            yoyo: true,
+            repeat: 1,
+            ease: 'Back.easeOut',
+          });
+        }
+
+        this.syncWindowGame();
+      },
+      onComplete: (seat) => {
+        if (this.isShuttingDown) return;
+        this.acornWinnerSeat = null;
+        this.beginTurn(seat);
+      },
     });
   }
 
@@ -1344,7 +1436,13 @@ export class GameScene extends Phaser.Scene {
   }
 
   private shuffleHumanHand(): void {
-    if (this.phase === 'dealing' || this.phase === 'animating' || this.phase === 'gameover') {
+    if (
+      this.phase === 'dealing' ||
+      this.phase === 'initial_pairs' ||
+      this.phase === 'acorn_spin' ||
+      this.phase === 'animating' ||
+      this.phase === 'gameover'
+    ) {
       return;
     }
     const human = this.players[0];

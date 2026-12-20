@@ -10,9 +10,21 @@ const TRACKS: Record<string, string> = {
   joker: 'assets/audio/sfx_joker.wav',
   agari: 'assets/audio/sfx_agari.wav',
   fanfare: 'assets/audio/sfx_fanfare.wav',
+  acornSpin: 'assets/audio/sfx_acorn_spin.wav',
+  acornClack: 'assets/audio/sfx_acorn_clack.wav',
 };
 
-export type SfxKey = 'draw' | 'tick' | 'click' | 'pair' | 'shuffle' | 'joker' | 'agari' | 'fanfare';
+export type SfxKey =
+  | 'draw'
+  | 'tick'
+  | 'click'
+  | 'pair'
+  | 'shuffle'
+  | 'joker'
+  | 'agari'
+  | 'fanfare'
+  | 'acornSpin'
+  | 'acornClack';
 
 class GameAudio {
   private readonly mgr = createAudio({
